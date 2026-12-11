@@ -1,0 +1,2306 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strategy Backtesting Pipeline — Workers &amp; Producers 1..8</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            obsidian: '#080d19',
+            panel: '#0b1120',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background-color: #080d19;
+      color: #e2e8f0;
+      font-family: 'Inter', 'Noto Sans Devanagari', 'Noto Sans Gujarati', system-ui, sans-serif;
+      overflow-x: clip;
+    }
+    .mono {
+      font-family: 'JetBrains Mono', 'Noto Sans Devanagari', 'Noto Sans Gujarati', ui-monospace, SFMono-Regular, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: manipulation;
+    }
+    ::-webkit-scrollbar {
+      height: 6px;
+      width: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #080d19;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1e293b;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-[#080d19] text-slate-100 flex flex-col min-h-screen">
+
+  <!-- Top Control Bar (Fixed at Top of Viewport During Scroll) -->
+  <header id="topControlBar" class="fixed top-0 left-0 right-0 w-full bg-[#0b1120]/95 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 z-30">
+    <!-- Left: Title & Simulation State Badge -->
+    <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.85)]"></span>
+        <h1 id="appTitle" class="text-base sm:text-lg font-semibold tracking-tight text-slate-100">
+          Strategy Backtest Engine
+        </h1>
+      </div>
+      <span id="simStateBadge" class="mono text-xs sm:text-sm px-2.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+        RUNNING
+      </span>
+    </div>
+
+    <!-- Center: Playback Controls -->
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        id="pauseResumeBtn"
+        type="button"
+        class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-cyan-500/15 hover:bg-cyan-500/25 active:scale-[0.99] text-cyan-200 border border-cyan-400/40 transition flex items-center gap-1.5 cursor-pointer"
+        aria-label="Pause or Resume simulation"
+      >
+        <span id="pauseIcon">⏸</span>
+        <span id="pauseLabel">Pause</span>
+      </button>
+
+      <button
+        id="restartBtn"
+        type="button"
+        class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-slate-800/80 hover:bg-slate-800 active:scale-[0.99] text-slate-200 border border-slate-700/70 transition flex items-center gap-1.5 cursor-pointer"
+        aria-label="Restart simulation"
+      >
+        <span>↺</span>
+        <span>Restart</span>
+      </button>
+
+      <!-- Playback Speed Selector -->
+      <label class="flex items-center gap-1.5 bg-[#080d19] border border-slate-800/90 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm">
+        <span class="text-slate-400 mono">Speed:</span>
+        <select
+          id="speedSelect"
+          aria-label="Playback speed"
+          class="bg-transparent text-cyan-300 font-semibold mono focus:outline-none cursor-pointer"
+        >
+          <option value="0.01" class="bg-[#0b1120] text-slate-200">0.01x</option>
+          <option value="0.025" class="bg-[#0b1120] text-slate-200">0.025x</option>
+          <option value="0.05" class="bg-[#0b1120] text-slate-200">0.05x</option>
+          <option value="0.1" class="bg-[#0b1120] text-slate-200">0.1x</option>
+          <option value="0.25" class="bg-[#0b1120] text-slate-200">0.25x</option>
+          <option value="0.5" class="bg-[#0b1120] text-slate-200">0.5x</option>
+          <option value="1" selected class="bg-[#0b1120] text-slate-200">1x</option>
+          <option value="2" class="bg-[#0b1120] text-slate-200">2x</option>
+          <option value="4" class="bg-[#0b1120] text-slate-200">4x</option>
+          <option value="8" class="bg-[#0b1120] text-slate-200">8x</option>
+          <option value="16" class="bg-[#0b1120] text-slate-200">16x</option>
+        </select>
+      </label>
+    </div>
+
+    <!-- Right: Compact Telemetry Readouts -->
+    <div class="flex flex-wrap items-center gap-2 sm:gap-3 text-xs sm:text-sm mono">
+      <div
+        data-telemetry-tip="Shows how many of the 100 symbol cache files are ready. Strategy backtesting starts only after all 100/100 are cached, and cache files are deleted only after all combinations are processed."
+        tabindex="0"
+        class="telemetry-tip-trigger flex items-center gap-1.5 bg-[#080d19] border border-slate-800/90 rounded-lg px-2.5 py-1.5 cursor-help focus:outline-none focus:border-emerald-400/60"
+      >
+        <span id="lblCache" class="text-slate-400">Cache Files:</span>
+        <span id="metricCache" class="text-emerald-400 font-semibold">0 / 100</span>
+      </div>
+      <div
+        data-telemetry-tip="Shows total JSON payloads produced by Producers 1..8 and how many are currently waiting in the Kafka queue."
+        tabindex="0"
+        class="telemetry-tip-trigger flex items-center gap-1.5 bg-[#080d19] border border-slate-800/90 rounded-lg px-2.5 py-1.5 cursor-help focus:outline-none focus:border-amber-400/60"
+      >
+        <span id="lblKafka" class="text-slate-400">Kafka Queue:</span>
+        <span id="metricKafka" class="text-amber-300 font-semibold">0</span>
+      </div>
+      <div
+        data-telemetry-tip="Shows how many of the 605 combinations have finished processing and been saved into the output stores."
+        tabindex="0"
+        class="telemetry-tip-trigger flex items-center gap-1.5 bg-[#080d19] border border-slate-800/90 rounded-lg px-2.5 py-1.5 cursor-help focus:outline-none focus:border-cyan-400/60"
+      >
+        <span id="lblDb" class="text-slate-400">Combinations Stored:</span>
+        <span id="metricDb" class="text-cyan-300 font-semibold">0 / 605</span>
+      </div>
+      <div
+        data-telemetry-tip="Shows the combination currently being saved one by one from the Kafka stream into consumers and storage. Displays IDLE when nothing is actively writing."
+        tabindex="0"
+        class="telemetry-tip-trigger flex items-center gap-1.5 bg-[#080d19] border border-slate-800/90 rounded-lg px-2.5 py-1.5 cursor-help focus:outline-none focus:border-emerald-400/60"
+      >
+        <span id="lblSeqWrite" class="text-slate-400">Sequential Persistence:</span>
+        <span id="metricSeqWrite" class="text-emerald-300 font-semibold">IDLE</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Floating Tooltip for Top Telemetry Boxes -->
+  <div
+    id="telemetryTooltip"
+    role="tooltip"
+    class="pointer-events-none hidden fixed z-50 max-w-xs sm:max-w-sm bg-[#0b1120]/95 backdrop-blur-md border border-cyan-500/40 rounded-xl px-4 py-3 shadow-2xl text-sm sm:text-base text-slate-200 leading-relaxed"
+  ></div>
+
+  <!-- Main Tall Scrollable Vertical Canvas Viewport -->
+  <main id="canvasContainer" class="relative w-full h-[2720px] bg-[#080d19] shrink-0">
+    <canvas id="pipelineCanvas"></canvas>
+
+    <!-- Subtle Floating Inspection Pill (Hover or Tap Node) -->
+    <div
+      id="inspectorTooltip"
+      class="pointer-events-none hidden fixed z-30 max-w-lg bg-[#0b1120]/95 backdrop-blur-md border border-slate-700/90 rounded-xl px-4 py-3.5 shadow-2xl text-sm sm:text-base"
+    >
+      <div id="inspectorTitle" class="font-semibold text-cyan-300 mb-1.5"></div>
+      <div id="inspectorBody" class="text-slate-200 leading-relaxed text-sm sm:text-base"></div>
+    </div>
+  </main>
+
+  <!-- Engineering Architecture Specification Below Step 8 -->
+  <section aria-label="Engineering pipeline architecture specification" class="w-full px-3 sm:px-6 pt-4 pb-12">
+    <div class="w-full bg-[#0b1120] border border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-xl">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 mb-5 border-b border-slate-800/90">
+        <div>
+          <h2 class="text-base sm:text-lg font-semibold text-slate-100 tracking-tight">
+            Strategy Backtesting Pipeline — Brief Explanation
+          </h2>
+          <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
+            Step-by-step overview of how symbols, cache files, parameter combinations, workers, producers, Kafka, consumers, and storage work together.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-3 text-xs sm:text-sm">
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-sky-400 mono mb-1">Step 1 · Input Symbol List (100 Symbols)</div>
+          <p class="text-slate-300 leading-relaxed">
+            The pipeline starts with 100 stock symbols. They are sent one by one so that reading historical data and calculating indicators can start right away in parallel.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-indigo-400 mono mb-1">Step 2a · Symbol Multiprocessing Pool</div>
+          <p class="text-slate-300 leading-relaxed">
+            Using parallel workers, this pool reads price data for the 100 symbols (from listing date to present day) from PostgreSQL into a DataFrame. It calculates technical indicators on this DataFrame and prepares a DataFrame from <strong>2020 to present day</strong> to build the cache file.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-blue-400 mono mb-1">Step 2b · PostgreSQL (table : Historicalprice)</div>
+          <p class="text-slate-300 leading-relaxed">
+            This database table stores historical price data (<code>symbol, date, open, high, low, close, volume</code>) for every symbol from its listing date to the present day.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-emerald-400 mono mb-1">Step 3 · Symbol Wise Cache File</div>
+          <p class="text-slate-300 leading-relaxed">
+            Each symbol's price DataFrame is saved in a cache file named after the symbol, and the symbol itself is the cache key (for example, for <code>AAPL</code>, the <code>AAPL</code> price DataFrame is stored in cache with key <code>AAPL</code>). Strategy testing runs once all <code>100/100</code> cache files are ready, and the temporary cache files are deleted only after all combinations are processed.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-violet-400 mono mb-1">Step 4 · Parameter Combinations (605 Total)</div>
+          <p class="text-slate-300 leading-relaxed">
+            Testing permutations and combinations of <code>entry [0..4]</code>, <code>target [5..15]</code>, and <code>stoploss [5..15]</code> creates <code>5 × 11 × 11 = 605</code> combinations (from <code>0-5-5</code> to <code>4-15-15</code>).
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-fuchsia-400 mono mb-1">Step 5a · Multiprocessing Scheduler (Random)</div>
+          <p class="text-slate-300 leading-relaxed">
+            As soon as the cache files for all 100 symbols are ready, this scheduler starts sending the 605 combinations randomly to the strategy workers.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-cyan-400 mono mb-1">Step 5b · Strategy Workers 1..8 (Left) &amp; Producers 1..8 (Right)</div>
+          <p class="text-slate-300 leading-relaxed">
+            Each worker randomly receives a combination (<code>entry</code>, <code>target</code>, and <code>stoploss</code> thresholds). Every worker loops through all 100 symbols, reads each symbol's cache file one by one, generates trades for that symbol, and after finishing the 100-symbol loop merges all trades into one final trade JSON. Each worker has its own producer; the worker sends this final trade JSON to its own producer, and the producer sends that JSON to the Kafka topic.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-amber-400 mono mb-1">Step 6 · Kafka Topic: executed_trades</div>
+          <p class="text-slate-300 leading-relaxed">
+            Buffers incoming JSON payloads from the producers so the database does not face a sudden spike in load, and sends the exact same JSON payload to consumers <strong>7a, 7b, and 7c</strong>.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-sky-400 mono mb-1">Step 7a · Trade Rows Consumer</div>
+          <p class="text-slate-300 leading-relaxed">
+            Reads trade records from the JSON payload and converts them into database rows (<code>Row 1, Row 2, Row 3...</code>).
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-purple-400 mono mb-1">Step 7b · Summary Analytics Consumer</div>
+          <p class="text-slate-300 leading-relaxed">
+            Calculates summary metrics such as yearly Profit &amp; Loss, winrate, total trades, and net return from the JSON payload.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-emerald-400 mono mb-1">Step 7c · DataFrame Cache Consumer</div>
+          <p class="text-slate-300 leading-relaxed">
+            Converts the JSON result payload into a DataFrame so it can be stored in a cache file.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-sky-300 mono mb-1">Step 8a · Trade Database Table</div>
+          <p class="text-slate-300 leading-relaxed">
+            Saves the trade rows created by Consumer 7a one by one into the trade database table.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-purple-300 mono mb-1">Step 8b · Summary Database Table</div>
+          <p class="text-slate-300 leading-relaxed">
+            Stores each combination's summary data one by one into the summary database table.
+          </p>
+        </div>
+
+        <div class="bg-[#080d19] border border-slate-800/80 rounded-xl p-3.5">
+          <div class="font-semibold text-emerald-300 mono mb-1">Step 8c · Cache Result Store</div>
+          <p class="text-slate-300 leading-relaxed">
+            Saves the result DataFrame one by one into a cache file.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Toast / Status Notification Banner -->
+  <div id="statusToast" class="hidden fixed bottom-6 right-4 z-40 bg-[#0b1120] border border-cyan-500/40 text-cyan-200 text-sm mono px-4 py-2.5 rounded-lg shadow-xl"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. DOMAIN DATA: 100 SYMBOLS & 605 THRESHOLD COMBINATIONS (0-5-5..4-15-15)
+      // =========================================================================
+      const SYMBOLS = [
+        'AAPL', 'ABNB', 'ADBE', 'ADI', 'ADP', 'ADSK', 'AEP', 'AMAT', 'AMD', 'AMGN',
+        'AMZN', 'ANSS', 'APP', 'ARM', 'ASML', 'AVGO', 'AXON', 'AZN', 'BIIB', 'BKNG',
+        'BKR', 'CCEP', 'CDNS', 'CDW', 'CEG', 'CHTR', 'CMCSA', 'COST', 'CPRT', 'CRWD',
+        'CSCO', 'CSGP', 'CSX', 'CTAS', 'CTSH', 'DASH', 'DDOG', 'DXCM', 'EA', 'EXC',
+        'FANG', 'FAST', 'FTNT', 'GFS', 'GILD', 'GOOG', 'GOOGL', 'HON', 'IDXX', 'INTC',
+        'INTU', 'ISRG', 'KDP', 'KHC', 'KLAC', 'LIN', 'LRCX', 'LULU', 'MAR', 'MCHP',
+        'MDB', 'MDLZ', 'MELI', 'META', 'MNST', 'MRVL', 'MSFT', 'MSTR', 'MU', 'NFLX',
+        'NVDA', 'NXPI', 'ODFL', 'ON', 'ORLY', 'PANW', 'PAYX', 'PCAR', 'PDD', 'PEP',
+        'PLTR', 'PYPL', 'QCOM', 'REGN', 'ROP', 'ROST', 'SBUX', 'SNPS', 'TEAM', 'TMUS',
+        'TSLA', 'TTD', 'TTWO', 'TXN', 'VRSK', 'VRTX', 'WBD', 'WDAY', 'XEL', 'ZS'
+      ];
+
+      function makeCacheFilename(symbol) {
+        return `${symbol}_cache`;
+      }
+
+      const SYMBOL_ENTRIES = SYMBOLS.map((sym, idx) => ({
+        symbol: sym,
+        index: idx,
+        fileName: makeCacheFilename(sym),
+        cached: false
+      }));
+
+      function buildCombinations() {
+        const list = [];
+        for (let e = 0; e <= 4; e++) {
+          for (let t = 5; t <= 15; t++) {
+            for (let s = 5; s <= 15; s++) {
+              list.push({
+                id: list.length,
+                entry: e,
+                target: t,
+                stoploss: s,
+                label: `${e}-${t}-${s}`
+              });
+            }
+          }
+        }
+        return list;
+      }
+
+      const COMBINATIONS = buildCombinations();
+      const TOTAL_SYMBOLS = SYMBOL_ENTRIES.length;
+      const TOTAL_COMBINATIONS = COMBINATIONS.length;
+      const WORKER_COUNT = 8;
+
+      const NODE_TITLES = {
+        symbolList: '1. Input Symbol List (100 Symbols)',
+        symMp: '2a. Symbol Multiprocessing Pool',
+        postgres: '2b. PostgreSQL',
+        cacheFolder: '3. Symbol Wise Cache File (Year 2020–Present · Waits for All 100 Symbols)',
+        combos: '4. Parameter Combinations (0-5-5 → 4-15-15 · 605 Total)',
+        stratMp: '5a. Multiprocessing Scheduler (Random)',
+        strategyBlocks: '5b. Strategy Workers 1..8 (Left) & Producers 1..8 (Right)',
+        kafka: '6. Kafka Topic: executed_trades (Same JSON → 7a, 7b, 7c)',
+        consumer7a: '7a. Trade Rows Consumer (JSON → Rows)',
+        consumer7b: '7b. Summary Analytics Consumer (JSON → Metrics)',
+        consumer7c: '7c. DataFrame Cache Consumer (JSON → DataFrame)',
+        store8a: '8a. Trade Database Table (One by One)',
+        store8b: '8b. Summary Database Table (One by One)',
+        store8c: '8c. Cache Result Store (One by One)'
+      };
+
+      // =========================================================================
+      // 2. SIMULATION STATE (WORKERS 1..8 + RIGHT-SIDE PRODUCERS 1..8)
+      // =========================================================================
+      const state = {
+        paused: false,
+        speed: 1.0,
+        elapsed: 0,
+
+        symCursor: 0,
+        symEmitTimer: 0,
+        activeSymbolIndex: 0,
+        cachedCount: 0,
+        latestCached: null,
+        pgReadCount: 0,
+        step2aCompleted: false,
+        step2aActiveInFlight: 0,
+
+        comboCursor: 0,
+        dispatchedCount: 0,
+        dispatchTimer: 0,
+        workers: [],
+        producers: [],
+        totalProducedJson: 0,
+
+        kafkaQueue: [],
+        seqWriteActive: null,
+        seqWriteCooldown: 0,
+        seqWrittenCount: 0,
+        dbStoredCombos: [],
+        cacheCleanupTimer: 0,
+        cacheCleanedUp: false,
+
+        packets: [],
+        nodeHitboxes: [],
+        hoveredNode: null,
+        selectedNode: null
+      };
+
+      function createInitialWorkers() {
+        return Array.from({ length: WORKER_COUNT }, (_, i) => ({
+          id: i,
+          name: `Worker ${i + 1}`,
+          combo: null,
+          symbolIdx: 0,
+          symbolTimer: 0,
+          perSymbolTrades: 0,
+          tradesGenerated: 0,
+          cacheReadCount: 0,
+          handingOff: false,
+          handoffTimer: 0,
+          busy: false
+        }));
+      }
+
+      function createInitialProducers() {
+        return Array.from({ length: WORKER_COUNT }, (_, i) => ({
+          id: i,
+          name: `Producer ${i + 1}`,
+          state: 'IDLE', // 'IDLE' | 'PACKAGING' | 'PUBLISHING JSON'
+          combo: null,
+          tradesCount: 0,
+          netPnlPct: 0,
+          timer: 0,
+          producedCount: 0,
+          lastJsonCombo: null,
+          busy: false
+        }));
+      }
+
+      function resetSimulation(toastMsg) {
+        state.paused = false;
+        state.elapsed = 0;
+
+        state.symCursor = 0;
+        state.symEmitTimer = 0;
+        state.activeSymbolIndex = 0;
+        state.cachedCount = 0;
+        state.latestCached = null;
+        state.pgReadCount = 0;
+        state.step2aCompleted = false;
+        state.step2aActiveInFlight = 0;
+
+        for (let i = 0; i < SYMBOL_ENTRIES.length; i++) {
+          SYMBOL_ENTRIES[i].cached = false;
+        }
+
+        state.comboCursor = 0;
+        state.dispatchedCount = 0;
+        state.dispatchTimer = 0;
+        state.workers = createInitialWorkers();
+        state.producers = createInitialProducers();
+        state.totalProducedJson = 0;
+
+        state.kafkaQueue = [];
+        state.seqWriteActive = null;
+        state.seqWriteCooldown = 0;
+        state.seqWrittenCount = 0;
+        state.dbStoredCombos = [];
+        state.cacheCleanupTimer = 0;
+        state.cacheCleanedUp = false;
+        state.packets = [];
+
+        syncDomControls();
+        if (toastMsg) {
+          showToast(toastMsg);
+        }
+      }
+
+      // =========================================================================
+      // 3. CANVAS, VERTICAL LAYOUT & CURVE GEOMETRY
+      // =========================================================================
+      const canvas = document.getElementById('pipelineCanvas');
+      const canvasContainer = document.getElementById('canvasContainer');
+      const ctx = canvas.getContext('2d');
+
+      const CANVAS_HEIGHT = 2720;
+
+      const layout = {
+        width: 1180,
+        height: CANVAS_HEIGHT,
+        dpr: 1,
+        nodes: {}
+      };
+
+      function resizeCanvas() {
+        const rect = canvasContainer.getBoundingClientRect();
+        const w = Math.max(320, Math.floor(rect.width));
+        const h = CANVAS_HEIGHT;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        canvasContainer.style.height = `${h}px`;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+
+        layout.width = w;
+        layout.height = h;
+        layout.dpr = dpr;
+
+        computeVerticalLayout();
+      }
+
+      function computeVerticalLayout() {
+        const W = layout.width;
+        const padX = W < 640 ? 10 : 18;
+        const cardW = Math.max(296, W - padX * 2);
+        const cx = padX;
+
+        const s1Y = 26;
+        const s1H = 252;
+        layout.nodes.symbolList = {
+          id: 'symbolList',
+          title: NODE_TITLES.symbolList,
+          accent: '#38bdf8',
+          x: cx,
+          y: s1Y,
+          w: cardW,
+          h: s1H
+        };
+
+        const s2Y = s1Y + s1H + 78;
+        const s2H = 228;
+        const subGap = W < 720 ? 36 : 84;
+        const mp1W = Math.floor((cardW - subGap) * 0.5);
+        const pgW = cardW - subGap - mp1W;
+
+        layout.nodes.symMp = {
+          id: 'symMp',
+          title: NODE_TITLES.symMp,
+          accent: '#818cf8',
+          x: cx,
+          y: s2Y,
+          w: mp1W,
+          h: s2H
+        };
+
+        layout.nodes.postgres = {
+          id: 'postgres',
+          title: NODE_TITLES.postgres,
+          accent: '#60a5fa',
+          x: cx + mp1W + subGap,
+          y: s2Y,
+          w: pgW,
+          h: s2H
+        };
+
+        const s3Y = s2Y + s2H + 80;
+        const s3H = 236;
+        layout.nodes.cacheFolder = {
+          id: 'cacheFolder',
+          title: NODE_TITLES.cacheFolder,
+          accent: '#34d399',
+          x: cx,
+          y: s3Y,
+          w: cardW,
+          h: s3H
+        };
+
+        const s4Y = s3Y + s3H + 80;
+        const s4H = 172;
+        const sideChannelW = W < 640 ? 96 : Math.min(260, Math.max(130, Math.floor(cardW * 0.22)));
+        layout.nodes.combos = {
+          id: 'combos',
+          title: NODE_TITLES.combos,
+          accent: '#a78bfa',
+          x: cx,
+          y: s4Y,
+          w: Math.max(220, cardW - sideChannelW),
+          h: s4H
+        };
+
+        const s5Y = s4Y + s4H + 80;
+        const s5H = 472;
+        const dispW = W < 820 ? Math.max(155, Math.floor(cardW * 0.21)) : Math.floor(cardW * 0.2);
+        const stratGap = W < 820 ? 14 : 26;
+        const stratW = cardW - dispW - stratGap;
+
+        layout.nodes.stratMp = {
+          id: 'stratMp',
+          title: NODE_TITLES.stratMp,
+          accent: '#c084fc',
+          x: cx,
+          y: s5Y,
+          w: dispW,
+          h: s5H
+        };
+
+        layout.nodes.strategyBlocks = {
+          id: 'strategyBlocks',
+          title: NODE_TITLES.strategyBlocks,
+          accent: '#22d3ee',
+          x: cx + dispW + stratGap,
+          y: s5Y,
+          w: stratW,
+          h: s5H
+        };
+
+        const s6Y = s5Y + s5H + 88;
+        const s6H = 176;
+        layout.nodes.kafka = {
+          id: 'kafka',
+          title: NODE_TITLES.kafka,
+          accent: '#fbbf24',
+          x: cx,
+          y: s6Y,
+          w: cardW,
+          h: s6H
+        };
+
+        const s7Y = s6Y + s6H + 88;
+        const s7H = 206;
+        const cGap = W < 760 ? 12 : 18;
+        const cW = Math.floor((cardW - cGap * 2) / 3);
+        const cWLast = cardW - cGap * 2 - cW * 2;
+
+        layout.nodes.consumer7a = {
+          id: 'consumer7a',
+          title: NODE_TITLES.consumer7a,
+          accent: '#38bdf8',
+          x: cx,
+          y: s7Y,
+          w: cW,
+          h: s7H
+        };
+
+        layout.nodes.consumer7b = {
+          id: 'consumer7b',
+          title: NODE_TITLES.consumer7b,
+          accent: '#c084fc',
+          x: cx + cW + cGap,
+          y: s7Y,
+          w: cW,
+          h: s7H
+        };
+
+        layout.nodes.consumer7c = {
+          id: 'consumer7c',
+          title: NODE_TITLES.consumer7c,
+          accent: '#34d399',
+          x: cx + (cW + cGap) * 2,
+          y: s7Y,
+          w: cWLast,
+          h: s7H
+        };
+
+        const s8Y = s7Y + s7H + 88;
+        const s8H = 280;
+        const tGap = W < 760 ? 12 : 18;
+        const tW = Math.floor((cardW - tGap * 2) / 3);
+        const tWLast = cardW - tGap * 2 - tW * 2;
+
+        layout.nodes.store8a = {
+          id: 'store8a',
+          title: NODE_TITLES.store8a,
+          accent: '#38bdf8',
+          x: cx,
+          y: s8Y,
+          w: tW,
+          h: s8H
+        };
+
+        layout.nodes.store8b = {
+          id: 'store8b',
+          title: NODE_TITLES.store8b,
+          accent: '#c084fc',
+          x: cx + tW + tGap,
+          y: s8Y,
+          w: tW,
+          h: s8H
+        };
+
+        layout.nodes.store8c = {
+          id: 'store8c',
+          title: NODE_TITLES.store8c,
+          accent: '#34d399',
+          x: cx + (tW + tGap) * 2,
+          y: s8Y,
+          w: tWLast,
+          h: s8H
+        };
+
+        layout.nodeHitboxes = Object.values(layout.nodes).map((n) => ({
+          id: n.id,
+          title: n.title,
+          x: n.x,
+          y: n.y,
+          w: n.w,
+          h: n.h
+        }));
+      }
+
+      function getWorkerAndProducerRow(rowIndex) {
+        const box = layout.nodes.strategyBlocks;
+        const topPad = 46;
+        const botPad = 14;
+        const availH = Math.max(224, box.h - topPad - botPad);
+        const gap = 6;
+        const rowH = (availH - gap * (WORKER_COUNT - 1)) / WORKER_COUNT;
+        const y = box.y + topPad + rowIndex * (rowH + gap);
+
+        const innerX = box.x + 12;
+        const innerW = box.w - 24;
+        const handoffGap = box.w < 560 ? 22 : 36;
+        const workerW = Math.floor((innerW - handoffGap) * 0.56);
+        const producerW = innerW - handoffGap - workerW;
+
+        const worker = {
+          x: innerX,
+          y,
+          w: workerW,
+          h: rowH
+        };
+
+        const producer = {
+          x: innerX + workerW + handoffGap,
+          y,
+          w: producerW,
+          h: rowH
+        };
+
+        return { worker, producer };
+      }
+
+      function getCurvePoints(key) {
+        const n = layout.nodes;
+        if (!n.symbolList) return null;
+
+        switch (key) {
+          case 'sym_to_mp': {
+            const p0 = { x: n.symbolList.x + n.symbolList.w * 0.35, y: n.symbolList.y + n.symbolList.h };
+            const p3 = { x: n.symMp.x + n.symMp.w * 0.5, y: n.symMp.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 40 }, p2: { x: p3.x, y: p3.y - 40 }, p3 };
+          }
+          case 'mp_to_pg': {
+            const p0 = { x: n.symMp.x + n.symMp.w, y: n.symMp.y + n.symMp.h * 0.36 };
+            const p3 = { x: n.postgres.x, y: n.postgres.y + n.postgres.h * 0.36 };
+            const midX = (p0.x + p3.x) * 0.5;
+            return { p0, p1: { x: midX, y: p0.y - 16 }, p2: { x: midX, y: p3.y - 16 }, p3 };
+          }
+          case 'pg_to_mp': {
+            const p0 = { x: n.postgres.x, y: n.postgres.y + n.postgres.h * 0.68 };
+            const p3 = { x: n.symMp.x + n.symMp.w, y: n.symMp.y + n.symMp.h * 0.68 };
+            const midX = (p0.x + p3.x) * 0.5;
+            return { p0, p1: { x: midX, y: p0.y + 16 }, p2: { x: midX, y: p3.y + 16 }, p3 };
+          }
+          case 'mp_to_cache': {
+            const p0 = { x: n.symMp.x + n.symMp.w * 0.5, y: n.symMp.y + n.symMp.h };
+            const p3 = { x: n.cacheFolder.x + n.cacheFolder.w * 0.38, y: n.cacheFolder.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 40 }, p2: { x: p3.x, y: p3.y - 40 }, p3 };
+          }
+          case 'cache_to_combos': {
+            const p0 = { x: n.cacheFolder.x + n.cacheFolder.w * 0.5, y: n.cacheFolder.y + n.cacheFolder.h };
+            const p3 = { x: n.combos.x + n.combos.w * 0.5, y: n.combos.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 40 }, p2: { x: p3.x, y: p3.y - 40 }, p3 };
+          }
+          case 'combos_to_mp2': {
+            const p0 = { x: n.combos.x + n.combos.w * 0.32, y: n.combos.y + n.combos.h };
+            const p3 = { x: n.stratMp.x + n.stratMp.w * 0.5, y: n.stratMp.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 40 }, p2: { x: p3.x, y: p3.y - 40 }, p3 };
+          }
+          case 'kafka_to_7a': {
+            const p0 = { x: n.kafka.x + n.kafka.w * 0.2, y: n.kafka.y + n.kafka.h };
+            const p3 = { x: n.consumer7a.x + n.consumer7a.w * 0.5, y: n.consumer7a.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          case 'kafka_to_7b': {
+            const p0 = { x: n.kafka.x + n.kafka.w * 0.5, y: n.kafka.y + n.kafka.h };
+            const p3 = { x: n.consumer7b.x + n.consumer7b.w * 0.5, y: n.consumer7b.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          case 'kafka_to_7c': {
+            const p0 = { x: n.kafka.x + n.kafka.w * 0.8, y: n.kafka.y + n.kafka.h };
+            const p3 = { x: n.consumer7c.x + n.consumer7c.w * 0.5, y: n.consumer7c.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          case 'c7a_to_db': {
+            const p0 = { x: n.consumer7a.x + n.consumer7a.w * 0.5, y: n.consumer7a.y + n.consumer7a.h };
+            const p3 = { x: n.store8a.x + n.store8a.w * 0.5, y: n.store8a.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          case 'c7b_to_db': {
+            const p0 = { x: n.consumer7b.x + n.consumer7b.w * 0.5, y: n.consumer7b.y + n.consumer7b.h };
+            const p3 = { x: n.store8b.x + n.store8b.w * 0.5, y: n.store8b.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          case 'c7c_to_db': {
+            const p0 = { x: n.consumer7c.x + n.consumer7c.w * 0.5, y: n.consumer7c.y + n.consumer7c.h };
+            const p3 = { x: n.store8c.x + n.store8c.w * 0.5, y: n.store8c.y };
+            return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+          }
+          default: {
+            if (key.startsWith('cache_to_w')) {
+              const idx = Math.max(0, Math.min(WORKER_COUNT - 1, parseInt(key.replace('cache_to_w', ''), 10) || 0));
+              const { worker } = getWorkerAndProducerRow(idx);
+              const comboBox = layout.nodes.combos;
+              const rightChannelStart = comboBox.x + comboBox.w;
+              const rightChannelEnd = n.cacheFolder.x + n.cacheFolder.w - 14;
+              const channelSpan = Math.max(44, rightChannelEnd - rightChannelStart);
+              const laneRatio = (idx + 0.5) / WORKER_COUNT;
+
+              const startLeft = n.cacheFolder.x + n.cacheFolder.w * 0.56;
+              const startRight = rightChannelEnd - 8;
+              const p0 = {
+                x: startLeft + ((startRight - startLeft) * idx) / Math.max(1, WORKER_COUNT - 1),
+                y: n.cacheFolder.y + n.cacheFolder.h
+              };
+
+              const channelX = rightChannelStart + channelSpan * laneRatio;
+              const p3 = {
+                x: worker.x + Math.min(28, worker.w * 0.12),
+                y: worker.y + worker.h * 0.5
+              };
+
+              const dropY = n.cacheFolder.y + n.cacheFolder.h + 44 + idx * 8;
+              const sweepX = channelX - Math.max(24, (channelX - p3.x) * 0.32);
+
+              return {
+                p0,
+                p1: { x: p0.x + (channelX - p0.x) * 0.45, y: dropY },
+                p2: { x: sweepX, y: p3.y - 10 },
+                p3
+              };
+            }
+            if (key.startsWith('mp2_to_w')) {
+              const idx = parseInt(key.replace('mp2_to_w', ''), 10) || 0;
+              const { worker } = getWorkerAndProducerRow(idx);
+              const p0 = { x: n.stratMp.x + n.stratMp.w, y: n.stratMp.y + n.stratMp.h * (0.14 + idx * 0.11) };
+              const p3 = { x: worker.x, y: worker.y + worker.h * 0.5 };
+              const dx = Math.abs(p3.x - p0.x) * 0.52;
+              return { p0, p1: { x: p0.x + dx, y: p0.y }, p2: { x: p3.x - dx, y: p3.y }, p3 };
+            }
+            if (key.startsWith('w') && key.includes('_to_p')) {
+              const parts = key.replace('w', '').split('_to_p');
+              const idx = parseInt(parts[0], 10) || 0;
+              const { worker, producer } = getWorkerAndProducerRow(idx);
+              const p0 = { x: worker.x + worker.w, y: worker.y + worker.h * 0.5 };
+              const p3 = { x: producer.x, y: producer.y + producer.h * 0.5 };
+              const midX = (p0.x + p3.x) * 0.5;
+              return { p0, p1: { x: midX, y: p0.y }, p2: { x: midX, y: p3.y }, p3 };
+            }
+            if (key.startsWith('p') && key.endsWith('_to_kafka')) {
+              const idx = parseInt(key.replace('p', '').replace('_to_kafka', ''), 10) || 0;
+              const { producer } = getWorkerAndProducerRow(idx);
+              const p0 = { x: producer.x + producer.w * (0.2 + idx * 0.085), y: producer.y + producer.h };
+              const p3 = { x: n.kafka.x + n.kafka.w * (0.18 + idx * 0.085), y: n.kafka.y };
+              return { p0, p1: { x: p0.x, y: p0.y + 44 }, p2: { x: p3.x, y: p3.y - 44 }, p3 };
+            }
+            return null;
+          }
+        }
+      }
+
+      function evalCubicBezier(cp, t) {
+        const u = 1 - t;
+        const tt = t * t;
+        const uu = u * u;
+        const uuu = uu * u;
+        const ttt = tt * t;
+        return {
+          x: uuu * cp.p0.x + 3 * uu * t * cp.p1.x + 3 * u * tt * cp.p2.x + ttt * cp.p3.x,
+          y: uuu * cp.p0.y + 3 * uu * t * cp.p1.y + 3 * u * tt * cp.p2.y + ttt * cp.p3.y
+        };
+      }
+
+      // =========================================================================
+      // 4. SIMULATION STEP LOGIC
+      // =========================================================================
+      function spawnPacket(curveKey, color, label, speedPerSec, onArrive) {
+        state.packets.push({
+          curveKey,
+          t: 0,
+          speed: speedPerSec,
+          color,
+          label,
+          onArrive
+        });
+      }
+
+      function stepSimulation(dt) {
+        if (state.paused) return;
+
+        const simDt = dt * state.speed;
+        state.elapsed += simDt;
+
+        // 1. Stream 100 Symbols One by One -> Symbol Multiprocessing <-> PostgreSQL -> Cache
+        if (!state.step2aCompleted && state.symCursor < TOTAL_SYMBOLS) {
+          state.symEmitTimer += simDt;
+          const emitInterval = 0.12;
+          while (state.symEmitTimer >= emitInterval && state.symCursor < TOTAL_SYMBOLS) {
+            state.symEmitTimer -= emitInterval;
+            const entry = SYMBOL_ENTRIES[state.symCursor];
+            state.activeSymbolIndex = state.symCursor;
+            state.symCursor++;
+            state.step2aActiveInFlight++;
+
+            spawnPacket('sym_to_mp', '#38bdf8', entry.symbol, 1.25, () => {
+              state.pgReadCount++;
+              spawnPacket('mp_to_pg', '#818cf8', entry.symbol, 1.65, () => {
+                spawnPacket('pg_to_mp', '#60a5fa', 'End-of-Day Data', 1.65, () => {
+                  spawnPacket('mp_to_cache', '#34d399', `DataFrame · ${entry.symbol}`, 1.35, () => {
+                    if (!entry.cached) {
+                      entry.cached = true;
+                      state.cachedCount = Math.min(TOTAL_SYMBOLS, state.cachedCount + 1);
+                      state.latestCached = {
+                        symbol: entry.symbol,
+                        fileName: entry.fileName
+                      };
+                    }
+                    state.step2aActiveInFlight = Math.max(0, state.step2aActiveInFlight - 1);
+                    if (
+                      state.symCursor >= TOTAL_SYMBOLS &&
+                      state.cachedCount >= TOTAL_SYMBOLS &&
+                      state.step2aActiveInFlight === 0
+                    ) {
+                      state.step2aCompleted = true;
+                    }
+                  });
+                });
+              });
+            });
+          }
+        } else if (
+          !state.step2aCompleted &&
+          state.symCursor >= TOTAL_SYMBOLS &&
+          state.cachedCount >= TOTAL_SYMBOLS &&
+          state.step2aActiveInFlight === 0
+        ) {
+          state.step2aCompleted = true;
+        }
+
+        // 2. Wait for All 100 Cache Files -> Random Dispatch to Workers 1..8
+        const cacheReady = state.cachedCount >= TOTAL_SYMBOLS && !state.cacheCleanedUp;
+        if (cacheReady && state.comboCursor < TOTAL_COMBINATIONS) {
+          state.dispatchTimer += simDt;
+          const dispatchInterval = 0.075;
+          while (state.dispatchTimer >= dispatchInterval && state.comboCursor < TOTAL_COMBINATIONS) {
+            const idleWorker = state.workers.find((w) => !w.busy);
+            if (!idleWorker) break;
+
+            state.dispatchTimer -= dispatchInterval;
+            const combo = COMBINATIONS[state.comboCursor];
+            state.comboCursor++;
+            state.dispatchedCount++;
+
+            const randomLaneIdx = Math.floor(Math.random() * WORKER_COUNT);
+            const targetLane = !state.workers[randomLaneIdx].busy ? state.workers[randomLaneIdx] : idleWorker;
+
+            targetLane.busy = true;
+            targetLane.combo = combo;
+            targetLane.symbolIdx = 0;
+            targetLane.symbolTimer = 0;
+            targetLane.perSymbolTrades = 0;
+            targetLane.tradesGenerated = 0;
+            targetLane.cacheReadCount = 0;
+            targetLane.handingOff = false;
+            targetLane.handoffTimer = 0;
+
+            const targetCurve = `mp2_to_w${targetLane.id}`;
+            spawnPacket('combos_to_mp2', '#a78bfa', combo.label, 2.35, () => {
+              spawnPacket(targetCurve, '#22d3ee', combo.label, 2.25, () => {
+                if (targetLane.busy && targetLane.symbolIdx === 0) {
+                  targetLane.symbolIdx = 1;
+                  targetLane.cacheReadCount = 1;
+                }
+              });
+            });
+          }
+        }
+
+        // 3. Loop Over All 100 Cached Symbols -> Hand Off to Matching Right-Side Producer (1..8)
+        for (let i = 0; i < state.workers.length; i++) {
+          const w = state.workers[i];
+          const prod = state.producers[i];
+          if (!w.busy || !w.combo) continue;
+
+          if (!w.handingOff) {
+            if (w.symbolIdx === 0) {
+              w.symbolIdx = 1;
+              w.cacheReadCount = 1;
+              const sym0 = SYMBOL_ENTRIES[0].symbol;
+              w.perSymbolTrades = 1 + (((w.combo.id + 1) * 3) % 4);
+              w.tradesGenerated += w.perSymbolTrades;
+              if (Math.random() < 0.35) {
+                spawnPacket(`cache_to_w${i}`, '#34d399', `${sym0} → W${i + 1}`, 2.5, null);
+              }
+            }
+
+            w.symbolTimer += simDt;
+            const stepDuration = 0.012;
+            while (w.symbolTimer >= stepDuration && !w.handingOff) {
+              w.symbolTimer -= stepDuration;
+              if (w.symbolIdx < TOTAL_SYMBOLS) {
+                w.symbolIdx++;
+                w.cacheReadCount++;
+                const curSym = SYMBOL_ENTRIES[w.symbolIdx - 1].symbol;
+                w.perSymbolTrades = ((w.combo.id + w.symbolIdx) % 4);
+                w.tradesGenerated += w.perSymbolTrades;
+                if (w.symbolIdx % 20 === 0 && Math.random() < 0.35) {
+                  spawnPacket(`cache_to_w${i}`, '#34d399', `${curSym} → W${i + 1}`, 2.6, null);
+                }
+              } else if (!prod.busy) {
+                w.handingOff = true;
+                w.handoffTimer = 0;
+              }
+            }
+          } else {
+            w.handoffTimer += simDt;
+            if (w.handoffTimer >= 0.05) {
+              const finishedCombo = w.combo;
+              const totalTrades = Math.max(1, w.tradesGenerated);
+              const netPnlPct = Number(
+                (((finishedCombo.target - finishedCombo.stoploss) * 0.42) + ((finishedCombo.id % 7) - 3) * 0.35).toFixed(2)
+              );
+
+              prod.busy = true;
+              prod.state = 'PACKAGING';
+              prod.combo = finishedCombo;
+              prod.tradesCount = totalTrades;
+              prod.netPnlPct = netPnlPct;
+              prod.timer = 0;
+
+              spawnPacket(`w${i}_to_p${i}`, '#22d3ee', `→ P${i + 1} (${finishedCombo.label})`, 2.8, () => {
+                if (prod.busy && prod.combo && prod.combo.id === finishedCombo.id) {
+                  prod.state = 'PUBLISHING JSON';
+                }
+              });
+
+              w.busy = false;
+              w.combo = null;
+              w.symbolIdx = 0;
+              w.symbolTimer = 0;
+              w.perSymbolTrades = 0;
+              w.tradesGenerated = 0;
+              w.cacheReadCount = 0;
+              w.handingOff = false;
+              w.handoffTimer = 0;
+            }
+          }
+        }
+
+        // 4. Right-Side Producers 1..8 Serialize & Publish JSON Payloads to Kafka Queue
+        for (let i = 0; i < state.producers.length; i++) {
+          const prod = state.producers[i];
+          if (!prod.busy || !prod.combo) continue;
+
+          prod.timer += simDt;
+          if (prod.timer >= 0.045) {
+            const pubCombo = prod.combo;
+            const pubTrades = prod.tradesCount;
+            const pubPnl = prod.netPnlPct;
+            const pIdx = prod.id;
+
+            prod.producedCount++;
+            prod.lastJsonCombo = pubCombo.label;
+            state.totalProducedJson++;
+
+            spawnPacket(`p${pIdx}_to_kafka`, '#fbbf24', `JSON ${pubCombo.label}`, 2.5, () => {
+              state.kafkaQueue.push({
+                combo: pubCombo,
+                tradesCount: pubTrades,
+                netPnlPct: pubPnl,
+                workerId: pIdx,
+                producerId: pIdx
+              });
+            });
+
+            prod.busy = false;
+            prod.state = 'IDLE';
+            prod.combo = null;
+            prod.tradesCount = 0;
+            prod.netPnlPct = 0;
+            prod.timer = 0;
+          }
+        }
+
+        // 5. Kafka Producer Sends Same JSON to Consumers (7a, 7b, 7c) -> One-by-One Save (8a, 8b, 8c)
+        if (!state.seqWriteActive) {
+          if (state.kafkaQueue.length > 0) {
+            state.seqWriteCooldown -= simDt;
+            if (state.seqWriteCooldown <= 0) {
+              const nextBatch = state.kafkaQueue.shift();
+              const catchSeq = state.seqWrittenCount + 1;
+              state.seqWriteActive = {
+                combo: nextBatch.combo,
+                tradesCount: nextBatch.tradesCount,
+                netPnlPct: nextBatch.netPnlPct,
+                stage: 'consuming',
+                progress: 0,
+                seqIndex: catchSeq,
+                arrived7a: false,
+                arrived7b: false,
+                arrived7c: false
+              };
+
+              spawnPacket('kafka_to_7a', '#38bdf8', nextBatch.combo.label, 2.9, () => {
+                if (state.seqWriteActive && state.seqWriteActive.seqIndex === catchSeq) {
+                  state.seqWriteActive.arrived7a = true;
+                  spawnPacket('c7a_to_db', '#38bdf8', nextBatch.combo.label, 3.1, null);
+                }
+              });
+
+              spawnPacket('kafka_to_7b', '#c084fc', nextBatch.combo.label, 2.9, () => {
+                if (state.seqWriteActive && state.seqWriteActive.seqIndex === catchSeq) {
+                  state.seqWriteActive.arrived7b = true;
+                  spawnPacket('c7b_to_db', '#c084fc', nextBatch.combo.label, 3.1, null);
+                }
+              });
+
+              spawnPacket('kafka_to_7c', '#34d399', nextBatch.combo.label, 2.9, () => {
+                if (state.seqWriteActive && state.seqWriteActive.seqIndex === catchSeq) {
+                  state.seqWriteActive.arrived7c = true;
+                  spawnPacket('c7c_to_db', '#34d399', nextBatch.combo.label, 3.1, null);
+                }
+              });
+            }
+          }
+        } else {
+          const speedRate = state.seqWriteActive.stage === 'consuming' ? 5.2 : 3.6;
+          state.seqWriteActive.progress += speedRate * simDt;
+          if (state.seqWriteActive.progress >= 1) {
+            if (state.seqWriteActive.stage === 'consuming') {
+              state.seqWriteActive.stage = 'saving_db';
+              state.seqWriteActive.progress = 0;
+              if (!state.seqWriteActive.arrived7a) {
+                spawnPacket('c7a_to_db', '#38bdf8', state.seqWriteActive.combo.label, 3.1, null);
+              }
+              if (!state.seqWriteActive.arrived7b) {
+                spawnPacket('c7b_to_db', '#c084fc', state.seqWriteActive.combo.label, 3.1, null);
+              }
+              if (!state.seqWriteActive.arrived7c) {
+                spawnPacket('c7c_to_db', '#34d399', state.seqWriteActive.combo.label, 3.1, null);
+              }
+            } else {
+              const completed = state.seqWriteActive;
+              state.seqWriteActive = null;
+              state.seqWriteCooldown = 0.03;
+              state.seqWrittenCount++;
+              const resultCacheFile = `result_${completed.combo.label.replace(/-/g, '_')}_cache`;
+
+              state.dbStoredCombos.unshift({
+                label: completed.combo.label,
+                seq: completed.seqIndex,
+                trades: completed.tradesCount,
+                pnl: completed.netPnlPct,
+                cacheFile: resultCacheFile
+              });
+              if (state.dbStoredCombos.length > 40) {
+                state.dbStoredCombos.pop();
+              }
+            }
+          }
+        }
+
+        // 5b. Delete Temporary Step 3 Symbol Cache Files Only After All Combinations Are Processed & Saved
+        if (
+          state.seqWrittenCount >= TOTAL_COMBINATIONS &&
+          !state.seqWriteActive &&
+          state.kafkaQueue.length === 0 &&
+          !state.cacheCleanedUp
+        ) {
+          state.cacheCleanupTimer += simDt;
+          const cleanupStepInterval = 0.018;
+          while (state.cacheCleanupTimer >= cleanupStepInterval && state.cachedCount > 0) {
+            state.cacheCleanupTimer -= cleanupStepInterval;
+            for (let i = SYMBOL_ENTRIES.length - 1; i >= 0; i--) {
+              if (SYMBOL_ENTRIES[i].cached) {
+                SYMBOL_ENTRIES[i].cached = false;
+                state.cachedCount--;
+                state.latestCached = {
+                  symbol: SYMBOL_ENTRIES[i].symbol,
+                  fileName: SYMBOL_ENTRIES[i].fileName
+                };
+                break;
+              }
+            }
+          }
+          if (state.cachedCount === 0) {
+            state.cacheCleanedUp = true;
+          }
+        }
+
+        // 6. Advance Packets
+        for (let i = state.packets.length - 1; i >= 0; i--) {
+          const pkt = state.packets[i];
+          pkt.t += pkt.speed * simDt;
+          if (pkt.t >= 1) {
+            if (typeof pkt.onArrive === 'function') {
+              pkt.onArrive();
+            }
+            state.packets.splice(i, 1);
+          }
+        }
+      }
+
+      // =========================================================================
+      // 5. HIGH-DPI CANVAS RENDERING
+      // =========================================================================
+      function roundRectPath(c, x, y, w, h, r) {
+        const radius = Math.min(r, w * 0.5, h * 0.5);
+        c.beginPath();
+        c.moveTo(x + radius, y);
+        c.arcTo(x + w, y, x + w, y + h, radius);
+        c.arcTo(x + w, y + h, x, y + h, radius);
+        c.arcTo(x, y + h, x, y, radius);
+        c.arcTo(x, y, x + w, y, radius);
+        c.closePath();
+      }
+
+      function drawNodeCard(node, isHovered) {
+        ctx.save();
+        roundRectPath(ctx, node.x, node.y, node.w, node.h, 12);
+        ctx.fillStyle = isHovered ? '#10192e' : '#0b1120';
+        ctx.fill();
+
+        ctx.lineWidth = isHovered ? 1.8 : 1.15;
+        ctx.strokeStyle = isHovered ? node.accent : 'rgba(71, 85, 105, 0.55)';
+        ctx.stroke();
+
+        ctx.fillStyle = node.accent;
+        roundRectPath(ctx, node.x + 14, node.y + 13, 4, 18, 2);
+        ctx.fill();
+
+        ctx.font = '600 15px Inter, sans-serif';
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(node.title, node.x + 25, node.y + 27);
+
+        ctx.beginPath();
+        ctx.moveTo(node.x + 14, node.y + 40);
+        ctx.lineTo(node.x + node.w - 14, node.y + 40);
+        ctx.strokeStyle = 'rgba(30, 41, 59, 0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawCurveTrack(key, colorHex, dashed) {
+        const cp = getCurvePoints(key);
+        if (!cp) return;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(cp.p0.x, cp.p0.y);
+        ctx.bezierCurveTo(cp.p1.x, cp.p1.y, cp.p2.x, cp.p2.y, cp.p3.x, cp.p3.y);
+        if (dashed) {
+          ctx.setLineDash([5, 5]);
+        }
+        ctx.strokeStyle = colorHex;
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1.75;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawPackets() {
+        for (let i = 0; i < state.packets.length; i++) {
+          const pkt = state.packets[i];
+          const cp = getCurvePoints(pkt.curveKey);
+          if (!cp) continue;
+
+          const pos = evalCubicBezier(cp, Math.min(1, Math.max(0, pkt.t)));
+
+          ctx.save();
+          ctx.shadowColor = pkt.color;
+          ctx.shadowBlur = 11;
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = pkt.color;
+          ctx.fill();
+
+          ctx.shadowBlur = 0;
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, 2.3, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+
+          if (pkt.label) {
+            ctx.font = '600 12.5px "JetBrains Mono", monospace';
+            const textW = ctx.measureText(pkt.label).width;
+            const bx = pos.x + 9;
+            const by = pos.y - 18;
+            roundRectPath(ctx, bx - 4, by - 2, textW + 10, 19, 4);
+            ctx.fillStyle = 'rgba(8, 13, 25, 0.94)';
+            ctx.fill();
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillText(pkt.label, bx + 1, by + 11.5);
+          }
+          ctx.restore();
+        }
+      }
+
+      function renderStageDetails() {
+        const n = layout.nodes;
+
+        // --- Stage 1: Input Symbol List ---
+        const s1 = n.symbolList;
+        ctx.save();
+        const activeSym = SYMBOL_ENTRIES[Math.min(TOTAL_SYMBOLS - 1, state.activeSymbolIndex)];
+        const activeSymLabel = activeSym ? activeSym.symbol : '---';
+        ctx.font = '600 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#38bdf8';
+        const s1RightLabel = `Sent One by One: ${state.symCursor} / ${TOTAL_SYMBOLS}  ·  Current Symbol: ${activeSymLabel}`;
+        const s1RightW = ctx.measureText(s1RightLabel).width;
+        if (s1.w - s1RightW > 280) {
+          ctx.fillText(s1RightLabel, s1.x + s1.w - s1RightW - 16, s1.y + 27);
+        }
+
+        const gridX = s1.x + 14;
+        const gridY = s1.y + 50;
+        const gridW = s1.w - 28;
+        const gridH = s1.h - 62;
+
+        const cols = s1.w < 540 ? 9 : (s1.w < 820 ? 15 : 22);
+        const rows = Math.ceil(TOTAL_SYMBOLS / cols);
+        const gap = 5;
+        const cellW = (gridW - gap * (cols - 1)) / cols;
+        const cellH = Math.max(22, (gridH - gap * (rows - 1)) / rows);
+
+        for (let i = 0; i < TOTAL_SYMBOLS; i++) {
+          const entry = SYMBOL_ENTRIES[i];
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const cx = gridX + c * (cellW + gap);
+          const cy = gridY + r * (cellH + gap);
+
+          const isActive = i === state.activeSymbolIndex && state.symCursor > 0;
+          const isSent = i < state.symCursor;
+
+          roundRectPath(ctx, cx, cy, cellW, cellH, 3);
+          if (isActive) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+          } else if (entry.cached) {
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.16)';
+          } else if (isSent) {
+            ctx.fillStyle = 'rgba(129, 140, 248, 0.16)';
+          } else {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          }
+          ctx.fill();
+
+          ctx.lineWidth = isActive ? 1.3 : 0.75;
+          ctx.strokeStyle = isActive
+            ? '#38bdf8'
+            : (entry.cached ? 'rgba(52, 211, 153, 0.45)' : 'rgba(51, 65, 85, 0.55)');
+          ctx.stroke();
+
+          if (cellW >= 42 && cellH >= 20) {
+            ctx.font = '700 13.5px "JetBrains Mono", monospace';
+            ctx.fillStyle = isActive ? '#e0f2fe' : (entry.cached ? '#6ee7b7' : '#e2e8f0');
+            const labelW = ctx.measureText(entry.symbol).width;
+            ctx.fillText(entry.symbol, cx + (cellW - labelW) * 0.5, cy + cellH * 0.5 + 4.5);
+          }
+        }
+        ctx.restore();
+
+        // --- Stage 2a: Symbol Multiprocessing Pool ---
+        const mp = n.symMp;
+        ctx.save();
+        if (state.step2aCompleted) {
+          ctx.font = '700 12px "JetBrains Mono", monospace';
+          const badgeTxt = 'COMPLETED · STOPPED';
+          const badgeW = ctx.measureText(badgeTxt).width + 14;
+          roundRectPath(ctx, mp.x + mp.w - badgeW - 14, mp.y + 12, badgeW, 22, 5);
+          ctx.fillStyle = 'rgba(100, 116, 139, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillText(badgeTxt, mp.x + mp.w - badgeW - 7, mp.y + 27);
+        } else {
+          ctx.font = '600 12.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#a5b4fc';
+          const actTxt = 'ACTIVE · STREAMING';
+          const actW = ctx.measureText(actTxt).width;
+          ctx.fillText(actTxt, mp.x + mp.w - actW - 16, mp.y + 27);
+        }
+
+        ctx.font = '600 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = state.step2aCompleted ? '#94a3b8' : '#c7d2fe';
+        ctx.fillText(
+          state.step2aCompleted
+            ? 'Worker Pool: 8 Processes (Completed & Stopped)'
+            : `Worker Pool: 8 Parallel Processes (${state.step2aActiveInFlight} In-Flight)`,
+          mp.x + 16,
+          mp.y + 62
+        );
+        ctx.font = '400 13.5px Inter, sans-serif';
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('Reads symbol, date, open, high, low, close, volume (listing → present) from Historicalprice,', mp.x + 16, mp.y + 84);
+        ctx.fillText('computes indicators & saves Year 2020–Present DataFrames as a cache file.', mp.x + 16, mp.y + 104);
+
+        for (let b = 0; b < 4; b++) {
+          const by = mp.y + 122 + b * 22;
+          roundRectPath(ctx, mp.x + 16, by, mp.w - 32, 12, 4);
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
+          ctx.fill();
+
+          const fillRatio = state.step2aCompleted
+            ? 0
+            : (state.paused ? 0.35 : (0.3 + 0.7 * Math.abs(Math.sin(state.elapsed * 3.0 + b * 1.2))));
+          if (fillRatio > 0) {
+            roundRectPath(ctx, mp.x + 16, by, (mp.w - 32) * fillRatio, 12, 4);
+            ctx.fillStyle = 'rgba(129, 140, 248, 0.78)';
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+
+        // --- Stage 2b: PostgreSQL Database ---
+        const pg = n.postgres;
+        ctx.save();
+        ctx.font = '700 14.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#93c5fd';
+        ctx.fillText('table : Historicalprice', pg.x + 16, pg.y + 62);
+        ctx.font = '500 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText('• Columns: symbol, date, open, high, low, close, volume', pg.x + 16, pg.y + 90);
+        ctx.fillText('• Range: Listing Date → Present Day', pg.x + 16, pg.y + 114);
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillText(`Historicalprice Read Queries Executed: ${state.pgReadCount}`, pg.x + 16, pg.y + 152);
+        ctx.restore();
+
+        // --- Stage 3: Symbol Wise Cache File ---
+        const cf = n.cacheFolder;
+        ctx.save();
+        const ratio = state.cachedCount / TOTAL_SYMBOLS;
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillStyle = state.cacheCleanedUp
+          ? '#94a3b8'
+          : (state.cachedCount === TOTAL_SYMBOLS ? '#34d399' : '#6ee7b7');
+        const cfCountLabel = `Cached: ${state.cachedCount} / ${TOTAL_SYMBOLS}`;
+        const cfCountW = ctx.measureText(cfCountLabel).width;
+        ctx.fillText(cfCountLabel, cf.x + cf.w - cfCountW - 16, cf.y + 27);
+
+        const barX = cf.x + 16;
+        const barY = cf.y + 52;
+        const barW = cf.w - 32;
+        const barH = 12;
+        roundRectPath(ctx, barX, barY, barW, barH, 5);
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+        ctx.fill();
+
+        if (ratio > 0) {
+          roundRectPath(ctx, barX, barY, barW * ratio, barH, 5);
+          ctx.fillStyle = '#10b981';
+          ctx.fill();
+        }
+
+        const latest = state.latestCached;
+        ctx.font = '500 12.5px "JetBrains Mono", monospace';
+        if (state.cacheCleanedUp) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillText('All Combinations Processed · Cache Cleaned (0 / 100) · Temporary Cache Files Deleted', barX, barY + 31);
+        } else if (state.seqWrittenCount >= TOTAL_COMBINATIONS && state.cachedCount > 0) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(
+            `All Combinations Processed · Deleting Cache File: ${latest ? latest.fileName : ''} (Key: ${latest ? latest.symbol : ''})...`,
+            barX,
+            barY + 31
+          );
+        } else if (latest) {
+          const seg1 = `Key: ${latest.symbol}`;
+          const seg2 = `Cache File: ${latest.fileName}`;
+          const seg3 = state.cachedCount === TOTAL_SYMBOLS ? 'Ready for Step 4 (100/100)' : 'Waiting for All 100 (<100)';
+          ctx.fillStyle = '#f1f5f9';
+          ctx.fillText(seg1, barX, barY + 31);
+          const x2 = barX + ctx.measureText(seg1).width + 18;
+          ctx.fillStyle = '#34d399';
+          ctx.fillText(seg2, x2, barY + 31);
+          const x3 = x2 + ctx.measureText(seg2).width + 18;
+          if (x3 + ctx.measureText(seg3).width < cf.x + cf.w - 16) {
+            ctx.fillStyle = state.cachedCount === TOTAL_SYMBOLS ? '#34d399' : '#94a3b8';
+            ctx.fillText(seg3, x3, barY + 31);
+          }
+        } else {
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('Key: ---   Cache File: ---   Waiting for All 100 (<100)', barX, barY + 31);
+        }
+
+        ctx.font = '400 12.5px Inter, sans-serif';
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('• Symbol price DataFrame stored into cache file.', barX, barY + 51);
+        ctx.fillText('• Saved with symbol name; cache key = symbol (e.g., AAPL → AAPL price DataFrame, key: AAPL); deleted after all combinations are processed.', barX, barY + 69);
+
+        const miniCols = cf.w < 560 ? 20 : 50;
+        const miniRows = Math.ceil(TOTAL_SYMBOLS / miniCols);
+        const miniGridY = barY + 80;
+        const miniGridH = cf.h - (miniGridY - cf.y) - 12;
+        const mGap = 2.5;
+        const mW = (barW - mGap * (miniCols - 1)) / miniCols;
+        const mH = Math.max(7, (miniGridH - mGap * (miniRows - 1)) / miniRows);
+
+        for (let i = 0; i < TOTAL_SYMBOLS; i++) {
+          const r = Math.floor(i / miniCols);
+          const c = i % miniCols;
+          const mx = barX + c * (mW + mGap);
+          const my = miniGridY + r * (mH + mGap);
+          const isCached = SYMBOL_ENTRIES[i].cached;
+
+          roundRectPath(ctx, mx, my, mW, mH, 2);
+          ctx.fillStyle = isCached ? 'rgba(16, 185, 129, 0.78)' : 'rgba(30, 41, 59, 0.75)';
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // --- Stage 4: Parameter Combinations ---
+        const cb = n.combos;
+        const nextCombo = COMBINATIONS[Math.min(TOTAL_COMBINATIONS - 1, state.comboCursor)];
+        ctx.save();
+        ctx.font = '500 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText('Entry [0..4] × Target [5..15] × Stoploss [5..15]  =  5 × 11 × 11 = 605 Combinations', cb.x + 16, cb.y + 62);
+
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#c4b5fd';
+        if (state.cachedCount < TOTAL_SYMBOLS) {
+          ctx.fillText(`Waiting for All 100 Cache Files (Current: ${state.cachedCount}/${TOTAL_SYMBOLS}) · Grid: 0-5-5..4-15-15`, cb.x + 16, cb.y + 88);
+        } else {
+          ctx.fillText(
+            state.comboCursor < TOTAL_COMBINATIONS
+              ? `Next Combination: ${nextCombo.label}   ·   Sent: ${state.dispatchedCount} / ${TOTAL_COMBINATIONS}`
+              : 'All 605 Parameter Combinations Sent',
+            cb.x + 16,
+            cb.y + 88
+          );
+        }
+
+        const sampleLabels = ['0-5-5', '0-5-6', '0-5-7', '... 2-10-10 ...', '4-15-14', '4-15-15'];
+        let pillX = cb.x + 16;
+        const pillY = cb.y + 106;
+        for (const lbl of sampleLabels) {
+          const pw = ctx.measureText(lbl).width + 18;
+          if (pillX + pw > cb.x + cb.w - 16) break;
+
+          roundRectPath(ctx, pillX, pillY, pw, 28, 5);
+          ctx.fillStyle = 'rgba(167, 139, 250, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(167, 139, 250, 0.35)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.font = '600 12.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#ede9fe';
+          ctx.fillText(lbl, pillX + 9, pillY + 18.5);
+          pillX += pw + 7;
+        }
+        ctx.restore();
+
+        // --- Stage 5a: Multiprocessing Scheduler ---
+        const mp2 = n.stratMp;
+        const cacheReadyForStage4 = state.cachedCount >= TOTAL_SYMBOLS;
+        ctx.save();
+        ctx.font = '600 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = cacheReadyForStage4 ? '#e9d5ff' : '#cbd5e1';
+        ctx.fillText(
+          cacheReadyForStage4
+            ? `Sent: ${state.dispatchedCount} / ${TOTAL_COMBINATIONS}`
+            : 'Waits for 100 / 100 Cache',
+          mp2.x + 16,
+          mp2.y + 64
+        );
+        ctx.font = '400 13.5px Inter, sans-serif';
+        ctx.fillStyle = '#cbd5e1';
+        const mp2Desc = 'Randomly assigns combinations to Workers 1..8 on the left; each hands off to Producers 1..8 on the right.';
+        const maxMp2Width = Math.max(120, mp2.w - 32);
+        let mp2Line = '';
+        let mp2LineY = mp2.y + 90;
+        for (const word of mp2Desc.split(' ')) {
+          const testLine = mp2Line ? `${mp2Line} ${word}` : word;
+          if (ctx.measureText(testLine).width > maxMp2Width && mp2Line) {
+            ctx.fillText(mp2Line, mp2.x + 16, mp2LineY);
+            mp2Line = word;
+            mp2LineY += 20;
+          } else {
+            mp2Line = testLine;
+          }
+        }
+        if (mp2Line) {
+          ctx.fillText(mp2Line, mp2.x + 16, mp2LineY);
+        }
+        ctx.restore();
+
+        // --- Stage 5b: Workers 1..8 (Left) & Right-Side Producers 1..8 ---
+        const sb = n.strategyBlocks;
+        ctx.save();
+        ctx.font = '600 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#67e8f9';
+        const sbRightLabel = `Workers 1..8 (Left)  →  Producers 1..8 (Right) · JSON: ${state.totalProducedJson}`;
+        const sbRightW = ctx.measureText(sbRightLabel).width;
+        if (sb.w - sbRightW > 320) {
+          ctx.fillText(sbRightLabel, sb.x + sb.w - sbRightW - 16, sb.y + 27);
+        }
+
+        for (let i = 0; i < state.workers.length; i++) {
+          const w = state.workers[i];
+          const prod = state.producers[i];
+          const { worker: wRect, producer: pRect } = getWorkerAndProducerRow(i);
+          const midY = wRect.y + wRect.h * 0.5;
+
+          ctx.beginPath();
+          ctx.moveTo(wRect.x + wRect.w, midY);
+          ctx.lineTo(pRect.x, midY);
+          ctx.strokeStyle = w.handingOff || prod.busy ? 'rgba(251, 191, 36, 0.7)' : 'rgba(71, 85, 105, 0.45)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          roundRectPath(ctx, wRect.x, wRect.y, wRect.w, wRect.h, 6);
+          ctx.fillStyle = w.busy ? 'rgba(15, 23, 42, 0.96)' : 'rgba(10, 15, 28, 0.78)';
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = w.handingOff
+            ? 'rgba(251, 191, 36, 0.75)'
+            : (w.busy ? 'rgba(34, 211, 238, 0.58)' : 'rgba(51, 65, 85, 0.55)');
+          ctx.stroke();
+
+          const cachePortX = wRect.x + Math.min(28, wRect.w * 0.12);
+          ctx.beginPath();
+          ctx.arc(cachePortX, midY, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#34d399';
+          ctx.fill();
+
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          if (w.busy && w.combo) {
+            if (w.handingOff) {
+              ctx.fillStyle = '#fbbf24';
+              ctx.fillText(
+                `Worker ${i + 1} · ${w.combo.label} → Final Trade JSON → Producer ${i + 1} (${w.tradesGenerated} trades merged)`,
+                wRect.x + 9,
+                wRect.y + 17
+              );
+            } else {
+              const displaySymNum = Math.min(TOTAL_SYMBOLS, Math.max(1, w.symbolIdx));
+              const curSymName = SYMBOL_ENTRIES[displaySymNum - 1].symbol;
+              ctx.fillStyle = '#f1f5f9';
+              ctx.fillText(
+                `Worker ${i + 1} · ${w.combo.label} | Loop ${displaySymNum}/100 (${curSymName}) | Trades: ${w.tradesGenerated} | Cache Reads: ${w.cacheReadCount}`,
+                wRect.x + 9,
+                wRect.y + 17
+              );
+            }
+
+            const pct = w.handingOff ? 100 : Math.min(100, (w.symbolIdx / TOTAL_SYMBOLS) * 100);
+            const pBarY = wRect.y + wRect.h - 7.5;
+            const pBarW = wRect.w - 18;
+            roundRectPath(ctx, wRect.x + 9, pBarY, pBarW, 4.5, 2);
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+            ctx.fill();
+            roundRectPath(ctx, wRect.x + 9, pBarY, pBarW * (pct / 100), 4.5, 2);
+            ctx.fillStyle = w.handingOff ? '#fbbf24' : '#22d3ee';
+            ctx.fill();
+          } else {
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText(
+              cacheReadyForStage4
+                ? `Worker ${i + 1} · IDLE (Waiting for Combination)`
+                : `Worker ${i + 1} · WAITING (Cache < 100/100)`,
+              wRect.x + 9,
+              wRect.y + wRect.h * 0.5 + 4
+            );
+          }
+
+          roundRectPath(ctx, pRect.x, pRect.y, pRect.w, pRect.h, 6);
+          ctx.fillStyle = prod.busy ? 'rgba(28, 22, 10, 0.92)' : 'rgba(11, 17, 32, 0.84)';
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = prod.busy ? 'rgba(251, 191, 36, 0.72)' : 'rgba(71, 85, 105, 0.52)';
+          ctx.stroke();
+
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          if (prod.busy && prod.combo) {
+            ctx.fillStyle = '#fde047';
+            ctx.fillText(
+              `Producer ${i + 1} · ${prod.state} (${prod.combo.label}) · JSON published: ${prod.producedCount}`,
+              pRect.x + 9,
+              pRect.y + 17
+            );
+            const pubRatio = Math.min(1, prod.timer / 0.045);
+            const pBarY = pRect.y + pRect.h - 7.5;
+            const pBarW = pRect.w - 18;
+            roundRectPath(ctx, pRect.x + 9, pBarY, pBarW, 4.5, 2);
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+            ctx.fill();
+            roundRectPath(ctx, pRect.x + 9, pBarY, pBarW * pubRatio, 4.5, 2);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fill();
+          } else {
+            ctx.fillStyle = prod.producedCount > 0 ? '#fcd34d' : '#94a3b8';
+            const lastTag = prod.lastJsonCombo ? `Last: ${prod.lastJsonCombo}` : 'Ready';
+            ctx.fillText(
+              `Producer ${i + 1} · IDLE · JSON published: ${prod.producedCount} (${lastTag})`,
+              pRect.x + 9,
+              pRect.y + pRect.h * 0.5 + 4
+            );
+          }
+        }
+        ctx.restore();
+
+        // --- Stage 6: Kafka Producer Queue ---
+        const kf = n.kafka;
+        ctx.save();
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillText(
+          `Topic: executed_trades · Buffered: ${state.kafkaQueue.length} · Published (P1..P8): ${state.totalProducedJson} · Fan-out JSON → 7a, 7b, 7c`,
+          kf.x + 16,
+          kf.y + 60
+        );
+
+        let qx = kf.x + 16;
+        const qy = kf.y + 82;
+        const qShow = Math.min(8, state.kafkaQueue.length);
+        for (let q = 0; q < qShow; q++) {
+          const item = state.kafkaQueue[q];
+          const pNum = (typeof item.producerId === 'number' ? item.producerId : item.workerId) + 1;
+          const txt = `JSON ${item.combo.label} (P${pNum} · ${item.tradesCount} trades)`;
+          const qw = ctx.measureText(txt).width + 20;
+          if (qx + qw > kf.x + kf.w - 16) break;
+
+          roundRectPath(ctx, qx, qy, qw, 30, 6);
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.font = '600 12.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#fef08a';
+          ctx.fillText(txt, qx + 10, qy + 19.5);
+          qx += qw + 8;
+        }
+        ctx.restore();
+
+        // --- Stages 7a, 7b, 7c: Three Kafka Consumers ---
+        const act = state.seqWriteActive;
+        const caughtTotal = state.seqWrittenCount + (act ? 1 : 0);
+
+        const c7a = n.consumer7a;
+        ctx.save();
+        ctx.font = '600 13px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(`Received JSON Payloads: ${caughtTotal} / ${TOTAL_COMBINATIONS}`, c7a.x + 14, c7a.y + 60);
+        ctx.font = '400 13.5px Inter, sans-serif';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText('Splits JSON trade records into rows', c7a.x + 14, c7a.y + 85);
+        ctx.fillText('(Row 1, Row 2, Row 3...) for database.', c7a.x + 14, c7a.y + 105);
+        ctx.font = '600 12.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = act ? '#38bdf8' : '#94a3b8';
+        ctx.fillText(act ? `JSON ${act.combo.label} → Row Stream` : 'Idle · Waiting for Kafka Queue', c7a.x + 14, c7a.y + 142);
+        ctx.restore();
+
+        const c7b = n.consumer7b;
+        ctx.save();
+        ctx.font = '600 13px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#e9d5ff';
+        ctx.fillText(`Received JSON Payloads: ${caughtTotal} / ${TOTAL_COMBINATIONS}`, c7b.x + 14, c7b.y + 60);
+        ctx.font = '400 13.5px Inter, sans-serif';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText('Calculates yearly Profit & Loss, winrate,', c7b.x + 14, c7b.y + 85);
+        ctx.fillText('total trades & net return from JSON.', c7b.x + 14, c7b.y + 105);
+        ctx.font = '600 12.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = act ? '#c084fc' : '#94a3b8';
+        ctx.fillText(
+          act ? `Profit & Loss ${act.netPnlPct >= 0 ? '+' : ''}${act.netPnlPct}% · ${act.tradesCount} trades` : 'Idle · Waiting for Kafka Queue',
+          c7b.x + 14,
+          c7b.y + 142
+        );
+        ctx.restore();
+
+        const c7c = n.consumer7c;
+        ctx.save();
+        ctx.font = '600 13px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText(`Received JSON Payloads: ${caughtTotal} / ${TOTAL_COMBINATIONS}`, c7c.x + 14, c7c.y + 60);
+        ctx.font = '400 13.5px Inter, sans-serif';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText('Converts JSON payload into a DataFrame', c7c.x + 14, c7c.y + 85);
+        ctx.fillText('to save in a cache file.', c7c.x + 14, c7c.y + 105);
+        ctx.font = '600 12.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = act ? '#34d399' : '#94a3b8';
+        ctx.fillText(
+          act ? `DataFrame ← JSON ${act.combo.label}` : 'Idle · Waiting for Kafka Queue',
+          c7c.x + 14,
+          c7c.y + 142
+        );
+        ctx.restore();
+
+        // --- Steps 8a, 8b, 8c: One-by-One Save Targets with Live Animations ---
+        const isSaving = Boolean(state.seqWriteActive && state.seqWriteActive.stage === 'saving_db');
+        const activeSave = state.seqWriteActive;
+        const activeCacheFile = activeSave ? `result_${activeSave.combo.label.replace(/-/g, '_')}_cache` : '';
+        const saveProg = isSaving ? Math.min(1, activeSave.progress) : 0;
+
+        const s8a = n.store8a;
+        ctx.save();
+        ctx.font = '700 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(`Saved One by One: ${state.seqWrittenCount} / ${TOTAL_COMBINATIONS}`, s8a.x + 14, s8a.y + 60);
+
+        const rowAnimY = s8a.y + 76;
+        const rowAnimW = s8a.w - 28;
+        const rowCount = 3;
+        for (let rIdx = 0; rIdx < rowCount; rIdx++) {
+          const ry = rowAnimY + rIdx * 24;
+          const rowThreshold = rIdx / rowCount;
+          const rowFill = isSaving
+            ? Math.max(0, Math.min(1, (saveProg - rowThreshold) * rowCount))
+            : 0;
+
+          roundRectPath(ctx, s8a.x + 14, ry, rowAnimW, 19, 4);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = rowFill > 0.05 ? 'rgba(56, 189, 248, 0.65)' : 'rgba(51, 65, 85, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          if (rowFill > 0) {
+            roundRectPath(ctx, s8a.x + 14, ry, rowAnimW * rowFill, 19, 4);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+            ctx.fill();
+          }
+
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          ctx.fillStyle = rowFill > 0.2 ? '#e0f2fe' : '#94a3b8';
+          const rowTag = isSaving
+            ? `JSON → Row ${rIdx + 1} (${activeSave.combo.label}) ${Math.round(rowFill * 100)}%`
+            : `Row ${rIdx + 1} · Ready for JSON row insert`;
+          ctx.fillText(rowTag, s8a.x + 20, ry + 13.5);
+        }
+
+        let r8aX = s8a.x + 14;
+        const r8aY = s8a.y + 162;
+        for (let r = 0; r < Math.min(3, state.dbStoredCombos.length); r++) {
+          const item = state.dbStoredCombos[r];
+          const txt = `#${item.seq} ${item.label}`;
+          const tw = ctx.measureText(txt).width + 18;
+          if (r8aX + tw > s8a.x + s8a.w - 14) break;
+          roundRectPath(ctx, r8aX, r8aY, tw, 27, 5);
+          ctx.fillStyle = r === 0 ? 'rgba(56, 189, 248, 0.2)' : 'rgba(15, 23, 42, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = r === 0 ? '#38bdf8' : 'rgba(51, 65, 85, 0.75)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          ctx.fillStyle = r === 0 ? '#e0f2fe' : '#e2e8f0';
+          ctx.fillText(txt, r8aX + 9, r8aY + 17.5);
+          r8aX += tw + 7;
+        }
+        ctx.restore();
+
+        const s8b = n.store8b;
+        ctx.save();
+        ctx.font = '700 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#e9d5ff';
+        ctx.fillText(`Saved One by One: ${state.seqWrittenCount} / ${TOTAL_COMBINATIONS}`, s8b.x + 14, s8b.y + 60);
+
+        const sumBoxY = s8b.y + 76;
+        const sumBoxW = s8b.w - 28;
+        const sumPhase = isSaving ? (saveProg < 0.55 ? 'CALCULATING SUMMARY' : 'SAVING TO SUMMARY TABLE') : 'IDLE';
+        const sumFill = isSaving ? saveProg : 0;
+
+        roundRectPath(ctx, s8b.x + 14, sumBoxY, sumBoxW, 68, 6);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = isSaving ? 'rgba(192, 132, 252, 0.65)' : 'rgba(51, 65, 85, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        if (sumFill > 0) {
+          roundRectPath(ctx, s8b.x + 14, sumBoxY, sumBoxW * sumFill, 68, 6);
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.16)';
+          ctx.fill();
+        }
+
+        ctx.font = '600 12.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = isSaving ? '#f3e8ff' : '#cbd5e1';
+        ctx.fillText(
+          isSaving ? `${sumPhase} · ${activeSave.combo.label}` : 'JSON → Yearly Profit & Loss, Winrate, Trades',
+          s8b.x + 22,
+          sumBoxY + 23
+        );
+
+        ctx.font = '500 12px "JetBrains Mono", monospace';
+        ctx.fillStyle = isSaving ? '#e9d5ff' : '#94a3b8';
+        const winratePct = isSaving ? Math.min(92, Math.max(38, Math.round(54 + activeSave.netPnlPct * 1.4))) : 0;
+        ctx.fillText(
+          isSaving
+            ? `Profit & Loss: ${activeSave.netPnlPct >= 0 ? '+' : ''}${activeSave.netPnlPct}% | Trades: ${activeSave.tradesCount} | Winrate: ${winratePct}%`
+            : 'Calculates summary stats & saves database row',
+          s8b.x + 22,
+          sumBoxY + 47
+        );
+
+        let r8bX = s8b.x + 14;
+        const r8bY = s8b.y + 162;
+        for (let r = 0; r < Math.min(3, state.dbStoredCombos.length); r++) {
+          const item = state.dbStoredCombos[r];
+          const txt = `#${item.seq} ${item.label}`;
+          const tw = ctx.measureText(txt).width + 18;
+          if (r8bX + tw > s8b.x + s8b.w - 14) break;
+          roundRectPath(ctx, r8bX, r8bY, tw, 27, 5);
+          ctx.fillStyle = r === 0 ? 'rgba(192, 132, 252, 0.2)' : 'rgba(15, 23, 42, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = r === 0 ? '#c084fc' : 'rgba(51, 65, 85, 0.75)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          ctx.fillStyle = r === 0 ? '#f3e8ff' : '#e2e8f0';
+          ctx.fillText(txt, r8bX + 9, r8bY + 17.5);
+          r8bX += tw + 7;
+        }
+        ctx.restore();
+
+        const s8c = n.store8c;
+        ctx.save();
+        ctx.font = '700 13.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText(`Saved One by One: ${state.seqWrittenCount} / ${TOTAL_COMBINATIONS}`, s8c.x + 14, s8c.y + 60);
+
+        const dfBoxY = s8c.y + 76;
+        const dfBoxW = s8c.w - 28;
+        const dfStep1 = isSaving ? Math.min(1, saveProg / 0.5) : 0;
+        const dfStep2 = isSaving ? Math.max(0, Math.min(1, (saveProg - 0.5) / 0.5)) : 0;
+
+        roundRectPath(ctx, s8c.x + 14, dfBoxY, dfBoxW, 30, 4);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = dfStep1 > 0.05 ? 'rgba(52, 211, 153, 0.65)' : 'rgba(51, 65, 85, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (dfStep1 > 0) {
+          roundRectPath(ctx, s8c.x + 14, dfBoxY, dfBoxW * dfStep1, 30, 4);
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.18)';
+          ctx.fill();
+        }
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.fillStyle = dfStep1 > 0.1 ? '#d1fae5' : '#cbd5e1';
+        ctx.fillText(
+          isSaving ? `1. JSON → DataFrame (${activeSave.combo.label})` : '1. JSON → DataFrame',
+          s8c.x + 20,
+          dfBoxY + 19
+        );
+
+        const djBoxY = dfBoxY + 36;
+        roundRectPath(ctx, s8c.x + 14, djBoxY, dfBoxW, 30, 4);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = dfStep2 > 0.05 ? 'rgba(52, 211, 153, 0.75)' : 'rgba(51, 65, 85, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (dfStep2 > 0) {
+          roundRectPath(ctx, s8c.x + 14, djBoxY, dfBoxW * dfStep2, 30, 4);
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+          ctx.fill();
+        }
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.fillStyle = dfStep2 > 0.1 ? '#a7f3d0' : '#cbd5e1';
+        ctx.fillText(
+          isSaving ? `2. Save DataFrame → ${activeCacheFile}` : '2. DataFrame → cache',
+          s8c.x + 20,
+          djBoxY + 19
+        );
+
+        let r8cX = s8c.x + 14;
+        const r8cY = s8c.y + 162;
+        for (let r = 0; r < Math.min(2, state.dbStoredCombos.length); r++) {
+          const item = state.dbStoredCombos[r];
+          const txt = item.cacheFile;
+          const tw = ctx.measureText(txt).width + 18;
+          if (r8cX + tw > s8c.x + s8c.w - 14) break;
+          roundRectPath(ctx, r8cX, r8cY, tw, 27, 5);
+          ctx.fillStyle = r === 0 ? 'rgba(52, 211, 153, 0.2)' : 'rgba(15, 23, 42, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = r === 0 ? '#34d399' : 'rgba(51, 65, 85, 0.75)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          ctx.fillStyle = r === 0 ? '#d1fae5' : '#e2e8f0';
+          ctx.fillText(txt, r8cX + 9, r8cY + 17.5);
+          r8cX += tw + 7;
+        }
+        ctx.restore();
+      }
+
+      function renderCanvas() {
+        ctx.save();
+        ctx.scale(layout.dpr, layout.dpr);
+
+        ctx.fillStyle = '#080d19';
+        ctx.fillRect(0, 0, layout.width, layout.height);
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.045)';
+        const gridStep = 32;
+        for (let gx = 16; gx < layout.width; gx += gridStep) {
+          for (let gy = 16; gy < layout.height; gy += gridStep) {
+            ctx.fillRect(gx, gy, 1.25, 1.25);
+          }
+        }
+
+        drawCurveTrack('sym_to_mp', '#38bdf8', false);
+        drawCurveTrack('mp_to_pg', '#818cf8', false);
+        drawCurveTrack('pg_to_mp', '#60a5fa', true);
+        drawCurveTrack('mp_to_cache', '#34d399', false);
+        drawCurveTrack('cache_to_combos', '#a78bfa', state.cachedCount < TOTAL_SYMBOLS);
+        drawCurveTrack('combos_to_mp2', '#a78bfa', false);
+        for (let i = 0; i < WORKER_COUNT; i++) {
+          drawCurveTrack(`cache_to_w${i}`, '#34d399', true);
+          drawCurveTrack(`mp2_to_w${i}`, '#22d3ee', false);
+          drawCurveTrack(`w${i}_to_p${i}`, '#22d3ee', false);
+          drawCurveTrack(`p${i}_to_kafka`, '#fbbf24', false);
+        }
+        drawCurveTrack('kafka_to_7a', '#38bdf8', false);
+        drawCurveTrack('kafka_to_7b', '#c084fc', false);
+        drawCurveTrack('kafka_to_7c', '#34d399', false);
+        drawCurveTrack('c7a_to_db', '#38bdf8', false);
+        drawCurveTrack('c7b_to_db', '#c084fc', false);
+        drawCurveTrack('c7c_to_db', '#34d399', false);
+
+        for (const box of layout.nodeHitboxes) {
+          const node = layout.nodes[box.id];
+          const isHovered = state.hoveredNode === box.id || state.selectedNode === box.id;
+          drawNodeCard(node, isHovered);
+        }
+
+        renderStageDetails();
+        drawPackets();
+
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 6. DOM CONTROLS, HUD UPDATES & POINTER INSPECTION
+      // =========================================================================
+      const pauseResumeBtn = document.getElementById('pauseResumeBtn');
+      const pauseIcon = document.getElementById('pauseIcon');
+      const pauseLabel = document.getElementById('pauseLabel');
+      const restartBtn = document.getElementById('restartBtn');
+      const speedSelect = document.getElementById('speedSelect');
+
+      const simStateBadge = document.getElementById('simStateBadge');
+      const metricCache = document.getElementById('metricCache');
+      const metricKafka = document.getElementById('metricKafka');
+      const metricDb = document.getElementById('metricDb');
+      const metricSeqWrite = document.getElementById('metricSeqWrite');
+
+      const telemetryTooltip = document.getElementById('telemetryTooltip');
+      const inspectorTooltip = document.getElementById('inspectorTooltip');
+      const inspectorTitle = document.getElementById('inspectorTitle');
+      const inspectorBody = document.getElementById('inspectorBody');
+      const statusToast = document.getElementById('statusToast');
+
+      let toastTimer = null;
+      function showToast(msg) {
+        statusToast.textContent = msg;
+        statusToast.classList.remove('hidden');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          statusToast.classList.add('hidden');
+        }, 2000);
+      }
+
+      function syncDomControls() {
+        if (pauseIcon && pauseLabel && simStateBadge) {
+          if (state.paused) {
+            pauseIcon.textContent = '▶';
+            pauseLabel.textContent = 'Resume';
+            simStateBadge.textContent = 'PAUSED';
+            simStateBadge.className = 'mono text-xs sm:text-sm px-2.5 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300';
+          } else {
+            pauseIcon.textContent = '⏸';
+            pauseLabel.textContent = 'Pause';
+            simStateBadge.textContent = 'RUNNING';
+            simStateBadge.className = 'mono text-xs sm:text-sm px-2.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+          }
+        }
+        if (speedSelect) {
+          speedSelect.value = String(state.speed);
+        }
+      }
+
+      function positionTelemetryTooltip(el) {
+        if (!telemetryTooltip || !el) return;
+        const tipText = el.getAttribute('data-telemetry-tip');
+        if (!tipText) return;
+
+        telemetryTooltip.textContent = tipText;
+        telemetryTooltip.classList.remove('hidden');
+
+        const rect = el.getBoundingClientRect();
+        const tipRect = telemetryTooltip.getBoundingClientRect();
+        const pad = 12;
+
+        let left = rect.left + rect.width * 0.5 - tipRect.width * 0.5;
+        left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+
+        let top = rect.bottom + 8;
+        if (top + tipRect.height > window.innerHeight - pad) {
+          top = Math.max(pad, rect.top - tipRect.height - 8);
+        }
+
+        telemetryTooltip.style.left = `${Math.round(left)}px`;
+        telemetryTooltip.style.top = `${Math.round(top)}px`;
+      }
+
+      function hideTelemetryTooltip() {
+        if (telemetryTooltip) {
+          telemetryTooltip.classList.add('hidden');
+        }
+      }
+
+      document.querySelectorAll('.telemetry-tip-trigger').forEach((el) => {
+        el.addEventListener('mouseenter', () => positionTelemetryTooltip(el));
+        el.addEventListener('mouseleave', hideTelemetryTooltip);
+        el.addEventListener('focus', () => positionTelemetryTooltip(el));
+        el.addEventListener('blur', hideTelemetryTooltip);
+      });
+
+      let lastHudUpdate = 0;
+
+      function updateHud(nowMs) {
+        if (nowMs - lastHudUpdate < 90) return;
+        lastHudUpdate = nowMs;
+
+        metricCache.textContent = `${state.cachedCount} / ${TOTAL_SYMBOLS}`;
+        metricKafka.textContent = `${state.kafkaQueue.length}`;
+        metricDb.textContent = `${state.seqWrittenCount} / ${TOTAL_COMBINATIONS}`;
+        metricSeqWrite.textContent = state.seqWriteActive ? state.seqWriteActive.combo.label : 'IDLE';
+      }
+
+      function getNodeDescription(nodeId) {
+        switch (nodeId) {
+          case 'symbolList':
+            return 'The pipeline starts with 100 stock symbols. They are sent one by one so that reading historical data and calculating indicators can start right away in parallel.';
+          case 'symMp':
+            return 'Using parallel workers, this pool reads price data for the 100 symbols (from listing date to present day) from PostgreSQL into a DataFrame. It calculates technical indicators on this DataFrame and prepares a DataFrame from 2020 to present day to build the cache file.';
+          case 'postgres':
+            return 'This database table stores historical price data (symbol, date, open, high, low, close, volume) for every symbol from its listing date to the present day.';
+          case 'cacheFolder':
+            return 'Each symbol\'s price DataFrame is saved in a cache file named after the symbol, and the symbol itself is the cache key (for example, for AAPL, the AAPL price DataFrame is stored in cache with key AAPL). Strategy testing runs once all 100/100 cache files are ready, and the temporary cache files are deleted only after all combinations are processed.';
+          case 'combos':
+            return 'Testing permutations and combinations of entry [0..4], target [5..15], and stoploss [5..15] creates 5 × 11 × 11 = 605 combinations (from 0-5-5 to 4-15-15).';
+          case 'stratMp':
+            return 'As soon as the cache files for all 100 symbols are ready, this scheduler starts sending the 605 combinations randomly to the strategy workers.';
+          case 'strategyBlocks':
+            return 'Each worker randomly receives a combination (entry, target, and stoploss thresholds). Every worker loops through all 100 symbols, reads each symbol\'s cache file one by one, generates trades for that symbol, and after finishing the 100-symbol loop merges all trades into one final trade JSON. Each worker has its own producer; the worker sends this final trade JSON to its own producer, and the producer sends that JSON to the Kafka topic.';
+          case 'kafka':
+            return 'Buffers incoming JSON payloads from the producers so the database does not face a sudden spike in load, and sends the exact same JSON payload to consumers 7a, 7b, and 7c.';
+          case 'consumer7a':
+            return 'Reads trade records from the JSON payload and converts them into database rows (Row 1, Row 2, Row 3...).';
+          case 'consumer7b':
+            return 'Calculates summary metrics such as yearly Profit & Loss, winrate, total trades, and net return from the JSON payload.';
+          case 'consumer7c':
+            return 'Converts the JSON result payload into a DataFrame so it can be stored in a cache file.';
+          case 'store8a':
+            return 'Saves the trade rows created by Consumer 7a one by one into the trade database table.';
+          case 'store8b':
+            return 'Stores each combination\'s summary data one by one into the summary database table.';
+          case 'store8c':
+            return 'Saves the result DataFrame one by one into a cache file.';
+          default:
+            return '';
+        }
+      }
+
+      function handlePointerMove(clientX, clientY) {
+        const hitboxes = Array.isArray(layout.nodeHitboxes) ? layout.nodeHitboxes : [];
+        if (!canvas || hitboxes.length === 0) return;
+
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+
+        let found = null;
+        for (let i = hitboxes.length - 1; i >= 0; i--) {
+          const hb = hitboxes[i];
+          if (hb && x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) {
+            found = hb;
+            break;
+          }
+        }
+
+        state.hoveredNode = found ? found.id : null;
+        canvas.style.cursor = found ? 'pointer' : 'default';
+
+        if (!inspectorTooltip || !inspectorTitle || !inspectorBody) return;
+
+        if (found) {
+          inspectorTitle.textContent = found.title || '';
+          inspectorBody.textContent = getNodeDescription(found.id);
+          const tooltipW = Math.min(512, window.innerWidth - 24);
+          const tipX = Math.min(window.innerWidth - tooltipW - 12, Math.max(12, clientX + 14));
+          const tipY = Math.min(window.innerHeight - 160, Math.max(64, clientY + 14));
+          inspectorTooltip.style.left = `${tipX}px`;
+          inspectorTooltip.style.top = `${tipY}px`;
+          inspectorTooltip.classList.remove('hidden');
+        } else if (!state.selectedNode) {
+          inspectorTooltip.classList.add('hidden');
+        }
+      }
+
+      canvas.addEventListener('mousemove', (e) => handlePointerMove(e.clientX, e.clientY));
+      canvas.addEventListener('mouseleave', () => {
+        state.hoveredNode = null;
+        if (!state.selectedNode) {
+          inspectorTooltip.classList.add('hidden');
+        }
+      });
+      canvas.addEventListener('click', (e) => {
+        handlePointerMove(e.clientX, e.clientY);
+        if (state.hoveredNode) {
+          state.selectedNode = state.selectedNode === state.hoveredNode ? null : state.hoveredNode;
+          if (!state.selectedNode) {
+            inspectorTooltip.classList.add('hidden');
+          }
+        } else {
+          state.selectedNode = null;
+          inspectorTooltip.classList.add('hidden');
+        }
+      });
+
+      if (pauseResumeBtn) {
+        pauseResumeBtn.addEventListener('click', () => {
+          state.paused = !state.paused;
+          syncDomControls();
+        });
+      }
+
+      if (restartBtn) {
+        restartBtn.addEventListener('click', () => {
+          resetSimulation('Pipeline restarted');
+        });
+      }
+
+      if (speedSelect) {
+        speedSelect.addEventListener('change', (e) => {
+          const parsed = parseFloat(e.target.value);
+          state.speed = Number.isFinite(parsed) && parsed > 0 ? parsed : 1.0;
+          showToast(`Speed: ${state.speed}x`);
+        });
+      }
+
+      window.addEventListener('resize', resizeCanvas);
+
+      function syncHeaderOffset() {
+        const headerEl = document.getElementById('topControlBar');
+        if (!headerEl) return;
+        const headerHeight = Math.ceil(headerEl.getBoundingClientRect().height);
+        document.body.style.paddingTop = `${headerHeight}px`;
+      }
+
+      window.addEventListener('resize', syncHeaderOffset);
+
+      // =========================================================================
+      // 7. 60FPS REQUESTANIMATIONFRAME LOOP WITH DELTA-TIME CLAMPING
+      // =========================================================================
+      let lastFrameTime = 0;
+      let initialized = false;
+
+      function frameLoop(timestamp) {
+        if (!lastFrameTime) lastFrameTime = timestamp;
+        const rawDt = (timestamp - lastFrameTime) / 1000;
+        lastFrameTime = timestamp;
+        const clampedDt = Math.min(0.05, Math.max(0, rawDt));
+
+        stepSimulation(clampedDt);
+        renderCanvas();
+        updateHud(timestamp);
+
+        requestAnimationFrame(frameLoop);
+      }
+
+      function initApp() {
+        if (initialized) return;
+        initialized = true;
+        state.workers = createInitialWorkers();
+        state.producers = createInitialProducers();
+        syncHeaderOffset();
+        resizeCanvas();
+        syncDomControls();
+        requestAnimationFrame(frameLoop);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initApp);
+      } else {
+        initApp();
+      }
+      window.addEventListener('load', initApp);
+    })();
+  </script>
+</body>
+</html>
